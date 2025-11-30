@@ -1,92 +1,114 @@
 package com.hackerrank.api;
 
-import com.hackerrank.api.controller.CovidController;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hackerrank.api.model.Covid;
-import com.hackerrank.api.service.CovidService;
-import org.junit.jupiter.api.BeforeEach;
+import com.hackerrank.api.repository.CovidRepository;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.web.servlet.MockMvc;
 
-import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
-public class CovidControllerTest {
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
+@AutoConfigureMockMvc
+@Sql(executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD, scripts = "classpath:data.sql")
+class CovidControllerTest {
 
-    @Mock
-    private CovidService covidService;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
-    @InjectMocks
-    private CovidController covidController;
+    @Autowired
+    private MockMvc mockMvc;
 
-    private Covid covid1;
-    private Covid covid2;
+    @Autowired
+    private CovidRepository covidRepository;
 
-    @BeforeEach
-    public void setUp() {
-        MockitoAnnotations.openMocks(this);
-        covid1 = new Covid(1L, "country1", 100, 10, 20);
-        covid2 = new Covid(2L, "country2", 200, 20, 30);
+    @Test
+    void testCreation() throws Exception {
+        Covid expectedRecord = new Covid();
+        expectedRecord.setCountry("Test Country");
+        expectedRecord.setActive(10);
+        expectedRecord.setDeath(1);
+        expectedRecord.setRecovered(2);
+
+        String responseBody = mockMvc.perform(post("/covid")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(expectedRecord)))
+                .andDo(print())
+                .andExpect(jsonPath("$.id", greaterThan(0)))
+                .andExpect(status().isCreated())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        Covid actualRecord = objectMapper.readValue(responseBody, Covid.class);
+
+        Assertions.assertEquals(expectedRecord.getCountry(), actualRecord.getCountry());
+        Assertions.assertTrue(covidRepository.findById(actualRecord.getId()).isPresent(),
+                "Persisted record should be retrievable from repository");
     }
 
     @Test
-    public void testGetAllCovid() {
-        List<Covid> covidList = Arrays.asList(covid1, covid2);
-        when(covidService.getAllCovid()).thenReturn(covidList);
+    void testGetAllReturnsAllRecords() throws Exception {
+        int expectedSize = (int) covidRepository.count();
 
-        List<Covid> result = covidController.getAllCovid();
-
-        assertEquals(2, result.size());
-        verify(covidService, times(1)).getAllCovid();
+        mockMvc.perform(get("/covid"))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(expectedSize)));
     }
 
     @Test
-    public void testGetCovidById() {
-        when(covidService.getCovidById(1L)).thenReturn(covid1);
+    void testGetCovidById() throws Exception {
+        Covid existing = covidRepository.findAll().stream()
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Seed data should provide at least one record"));
 
-        Covid result = covidController.getCovidById(1L);
-
-        assertNotNull(result);
-        assertEquals("country1", result.getCountry());
-        assertEquals(100, result.getActive());
-        verify(covidService, times(1)).getCovidById(1L);
+        mockMvc.perform(get("/covid/" + existing.getId()))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(existing.getId()))
+                .andExpect(jsonPath("$.country").value(existing.getCountry()));
     }
 
     @Test
-    public void testCreateCovid() {
-        when(covidService.createNewCovid(covid1)).thenReturn(covid1);
+    void testGetTop5ByDeath() throws Exception {
+        List<Covid> expectedRanking = covidRepository.findAll().stream()
+                .sorted(Comparator.comparing(Covid::getDeath).reversed())
+                .limit(5)
+                .collect(Collectors.toList());
 
-        Covid result = covidController.createCovid(covid1);
-
-        assertNotNull(result);
-        assertEquals(1L, result.getId());
-        verify(covidService, times(1)).createNewCovid(covid1);
+        mockMvc.perform(get("/covid/top5").param("by", "death"))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(expectedRanking.size())))
+                .andExpect(jsonPath("$[0].country").value(expectedRanking.get(0).getCountry()));
     }
 
     @Test
-    public void testGetTop5ByDeath() {
-        List<Covid> topList = Arrays.asList(covid2, covid1);
-        when(covidService.getTop5By("death")).thenReturn(topList);
+    void testGetTotalByActive() throws Exception {
+        long expectedTotal = covidRepository.findAll().stream()
+                .mapToLong(covid -> covid.getActive() == null ? 0 : covid.getActive())
+                .sum();
 
-        List<Covid> result = covidController.getTop5By("death");
-
-        assertEquals(2, result.size());
-        verify(covidService, times(1)).getTop5By("death");
-    }
-
-    @Test
-    public void testGetTotalByActive() {
-        when(covidService.getTotalBy("active")).thenReturn(300L);
-
-        Long result = covidController.getTotalBy("active");
-
-        assertEquals(300L, result);
-        verify(covidService, times(1)).getTotalBy("active");
+        mockMvc.perform(get("/covid/total").param("by", "active"))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(content().string(String.valueOf(expectedTotal)));
     }
 }
